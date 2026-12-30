@@ -1,0 +1,23 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Bitrix\Main\DI {
+    final class ServiceLocator
+    {
+        public static function getInstance(): self {}
+
+        public function get(string $id): mixed {}
+    }
+}
+
+namespace {
+    class CFile
+    {
+        /** @return array<string, mixed>|false|null */
+        public static function MakeFileArray($path, $mimetype = false, $skipInternal = false, $external_id = '') {}
+
+        /** @param array<string, mixed> $arFile */
+        public static function SaveFile($arFile, $strSavePath, $forceRandom = false, $skipExtension = false, $dirAdd = ''): mixed {}
+    }
+}

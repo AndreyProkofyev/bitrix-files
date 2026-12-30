@@ -1,0 +1,42 @@
+{
+    "name": "proand/bitrix-files",
+    "description": "Import trusted local files into 1C-Bitrix through CFile",
+    "type": "library",
+    "keywords": [
+        "bitrix",
+        "1c-bitrix",
+        "files"
+    ],
+    "authors": [
+        {
+            "name": "Prokofuev Andrew",
+            "homepage": "https://github.com/AndreyProkofyev"
+        }
+    ],
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "psr/log": "^1.1 || ^2.0 || ^3.0"
+    },
+    "require-dev": {
+        "phpstan/phpstan": "^2.4.1",
+        "phpunit/phpunit": "^10.5.62",
+        "rector/rector": "^2.9.8"
+    },
+    "autoload": {
+        "psr-4": {
+            "Proand\\Bitrix\\Files\\": "src/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit --no-progress",
+        "analyse": "phpstan analyse --no-progress --memory-limit=512M",
+        "rector:check": "rector process --dry-run --no-progress-bar",
+        "quality": "@php .github/scripts/quality.php"
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Proand\\Bitrix\\Files\\Tests\\": "tests/"
+        }
+    }
+}
