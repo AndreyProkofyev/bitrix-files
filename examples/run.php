@@ -2,100 +2,79 @@
 
 declare(strict_types=1);
 
-use Proand\Bitrix\Files\FilePolicy;
-use Proand\Bitrix\Files\LocalFilePreparer;
-use Proand\Bitrix\Files\LocalFileSaver;
+use Bitrix\Main\DI\ServiceLocator;
 
-#region examples/run.php
+#region Bootstrap
 require __DIR__ . '/../vendor/autoload.php';
-require __DIR__ . '/support/cfile.php';
+require __DIR__ . '/support/bitrix.php';
 
-$import = require __DIR__ . '/import.php';
-$manifest = require __DIR__ . '/manifest.php';
-$sectionFields = require __DIR__ . '/section.php';
-$productFields = require __DIR__ . '/product.php';
-$policy = extension_loaded(extension: 'fileinfo')
-    ? new FilePolicy(maxBytes: 5_000_000, allowedMimeTypes: ['image/png', 'image/jpeg'])
-    : null;
-$preparer = new LocalFilePreparer(policy: $policy);
-$saver = new LocalFileSaver(preparer: $preparer);
-$root = __DIR__ . '/photos';
-#endregion examples/run.php
+# Сервисы регистрируются так же, как в bitrix/.settings_extra.php проекта.
+$settings = require __DIR__ . '/bitrix/.settings_extra.php';
+ServiceLocator::getInstance()->load(settings: $settings['services']);
 
-#region local/migrations/import_products.php
-$map = [];
+# ID элементов и инфоблока в проекте миграция получает по символьным кодам.
+$productIds = ['orbit' => 101];
+$sectionIds = ['glass' => 201];
+$iblockIds = ['catalog' => 301];
+
+$check = static function (bool $condition, string $message): void {
+    if (!$condition) {
+        throw new RuntimeException(message: 'Не выполнено: ' . $message);
+    }
+
+    echo 'OK  ', $message, PHP_EOL;
+};
+$root = __DIR__ . '/local/migrations/photos';
+#endregion Bootstrap
+
+#region Product fields and property
+require __DIR__ . '/local/migrations/update_product.php';
+$fields = CIBlockElement::$updates[101] ?? [];
+$side = CIBlockElement::$properties[101]['SIDE_VIEW']['VALUE'] ?? [];
+$check(($fields['PREVIEW_PICTURE']['tmp_name'] ?? null) === $root . '/orbit/01.png'
+    && ($fields['PREVIEW_PICTURE']['name'] ?? null) === 'cover.png'
+    && ($fields['DETAIL_PICTURE']['tmp_name'] ?? null) === $root . '/orbit/02.png',
+    'обложка и детальное фото подготовлены для полей товара');
+$check(($side['tmp_name'] ?? null) === $root . '/orbit/03.png' && ($side['del'] ?? null) === '', 'вид сбоку подготовлен для свойства SIDE_VIEW');
+$check(CFile::count() === 0, 'подготовка полей не создала записей в b_file');
+#endregion Product fields and property
+
+#region Section pictures
+require __DIR__ . '/local/migrations/update_section.php';
+$section = CIBlockSection::$updates[201] ?? [];
+$check(($section['PICTURE']['tmp_name'] ?? null) === $root . '/filter/glass.png'
+    && ($section['DETAIL_PICTURE']['tmp_name'] ?? null) === $root . '/filter/glass.png',
+    'раздел «Стекло» получил одну картинку в оба поля');
+#endregion Section pictures
+
+#region Gallery IDs
+/** @var array<string, array<string, int>> $map */
+require __DIR__ . '/local/migrations/import_gallery.php';
+/** @var array<string, array<string, string>> $manifest */
 foreach ($manifest as $code => $photos) {
-    foreach ($import(saver: $saver, directory: $root . '/' . $code, photos: $photos) as $slot => $id) {
-        $map[$code][$slot] = $id;
-    }
-}
-#endregion local/migrations/import_products.php
-
-#region Проверка обложек и порядка ракурсов
-$expected = [
-    'orbit' => ['cover' => '01.png', 'side' => '03.png', 'base' => '02.png'],
-    'prism' => ['cover' => '01.png', 'side' => '02.png'],
-];
-foreach ($expected as $code => $photos) {
-    $actual = [];
-    foreach ($map[$code] as $slot => $id) {
-        $image = CFile::MakeFileArray(path: $id);
-        $source = $image['tmp_name'] ?? null;
-        if ($id < 1 || !is_string(value: $source) || dirname(path: $source) !== "$root/$code") {
-            throw new LogicException(message: "Перепутаны фотографии товара $code.");
-        }
-
-        $actual[$slot] = basename(path: $source);
-        echo "$code · $slot ← ", $actual[$slot], " → ID $id\n";
+    $line = [];
+    foreach ($photos as $slot => $name) {
+        $id = $map[$code][$slot] ?? 0;
+        $saved = CFile::MakeFileArray(path: $id);
+        $check($id > 0 && ($saved['tmp_name'] ?? null) === $root . '/' . $code . '/' . $name, "$code · $slot ← $name → ID $id");
+        $line[] = $slot . '=' . $id;
     }
 
-    if ($actual !== $photos) {
-        throw new LogicException(message: "Изменились состав или порядок ракурсов товара $code.");
-    }
+    echo $code, ': ', implode(separator: ', ', array: $line), PHP_EOL;
 }
+$check(array_keys(array: $map['orbit']) === ['cover', 'side', 'base'], 'у «Орбиты» боковой ракурс идёт перед снимком основания');
+#endregion Gallery IDs
 
-echo "У каждой вазы своя обложка 01.png. У «Орбиты» боковой ракурс идёт перед снимком основания.\n";
-#endregion Проверка обложек и порядка ракурсов
-
-#region Сбой поставки
-# В следующей партии не хватает второго снимка. Неполную галерею не публикуем.
-$batch = ['cover' => '01.png', 'side' => 'missing.png', 'base' => '02.png'];
-$steps = $import(saver: $saver, directory: $root . '/orbit', photos: $batch);
-$draft = [$steps->key() => $steps->current()];
-if (array_keys(array: $draft) !== ['cover'] || $draft['cover'] < 1) {
-    throw new LogicException(message: 'Первым нужен ID обложки.');
-}
-
+#region Missing photo stops the batch
+$before = CFile::count();
 try {
-    $steps->next();
-    throw new LogicException(message: 'Пропущен отсутствующий снимок.');
+    ServiceLocator::getInstance()->get(id: 'catalog.file_import')->saveFromPath(
+        absolutePath: $root . '/orbit/missing.png',
+        subdir: 'iblock',
+        moduleId: 'iblock',
+    );
+    $check(false, 'отсутствующий снимок отклонён');
 } catch (RuntimeException) {
-    echo "Партия остановлена на втором фото. ID обложки #", $draft['cover'], " остался в черновике.\n";
+    $check(CFile::count() === $before, 'отсутствующий снимок остановил импорт без новой записи');
 }
-#endregion Сбой поставки
-
-#region Поля раздела
-$source = $root . '/filter/glass.png';
-$fields = $sectionFields(preparer: $preparer, path: $source);
-if (($fields['PICTURE']['tmp_name'] ?? null) !== $source || ($fields['DETAIL_PICTURE']['tmp_name'] ?? null) !== $source) {
-    throw new LogicException(message: 'В оба поля раздела нужен один и тот же исходник.');
-}
-
-echo "Раздел «Стекло» — для двух полей подготовлены массивы CFile без предварительного сохранения.\n";
-#endregion Поля раздела
-
-#region Поля и одиночное свойство товара
-$product = $productFields(preparer: $preparer, directory: $root . '/orbit');
-$cover = $product['fields']['PREVIEW_PICTURE'];
-$side = $product['properties']['SIDE_VIEW']['VALUE'];
-if ($cover['name'] !== 'cover.png' || $cover['tmp_name'] !== $root . '/orbit/01.png'
-    || $cover['type'] !== 'image/png' || $cover['size'] !== filesize(filename: $cover['tmp_name'])
-    || $product['fields']['DETAIL_PICTURE']['tmp_name'] !== $root . '/orbit/02.png'
-    || $side['tmp_name'] !== $root . '/orbit/03.png' || $side['del'] !== ''
-    || CFile::MakeFileArray(path: $draft['cover'] + 1) !== null
-) {
-    throw new LogicException(message: 'Нарушена привязка фотографий или появился лишний ID.');
-}
-
-echo "Обложка, крупный план и вид сбоку готовы для полей и свойства товара. Новых ID нет.\n";
-#endregion Поля и одиночное свойство товара
+#endregion Missing photo stops the batch

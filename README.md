@@ -1,183 +1,110 @@
 # Bitrix Files
 
-В Laravel для записи файлов есть Storage. В приложении на Symfony ту же задачу можно поручить сервису поверх Flysystem. Для большого каталога особенно полезно разделить две ответственности. Миграция решает, какой снимок станет обложкой, а файловый сервис отвечает за сохранение и сообщает об ошибке.
+В Laravel файлы хранят через Storage, в Symfony — через Flysystem: прикладной код передаёт файл сервису и получает результат или ошибку.
 
-В 1С-Битрикс для одного и того же снимка у миграции две точки назначения. Поле `PREVIEW_PICTURE` принимает файловый массив и само сохраняет фотографию. Собственной галерее витрины нужен ID из `b_file`. Предварительный `SaveFile()` в первом случае может оставить лишнюю запись, а во втором приведение отказа к `int` даст ноль вместо ID.
+В 1С-Битрикс файлы инфоблока сохраняет само ядро, но миграции и импорту приходится готовить для него данные. Поля картинок и свойства типа «Файл» принимают файловый массив из `CFile::MakeFileArray()`, а своей галерее витрины нужен ID из `b_file`. Если файла нет по указанному пути, ядро может найти другой файл относительно корня сайта, а отказ `SaveFile()` после приведения к `int` превращается в `0`.
 
-**Bitrix Files** проверяет доверенный локальный файл один раз за вызов. Для анонса товара получите массив и передайте его в `Update()`.
+**Bitrix Files** проверяет локальный файл один раз и отдаёт либо готовый файловый массив, либо положительный ID сохранённого файла.
 
 ```php
-#region local/migrations/update_previews.php
-use Bitrix\Main\DI\ServiceLocator;
-
-$preparer = ServiceLocator::getInstance()->get(id: 'catalog.file_preparer');
-$fields = ['PREVIEW_PICTURE' => $preparer->fromPath(
-    absolutePath: __DIR__ . '/photos/orbit/01.png', name: 'cover.png',
-)];
-$element = new CIBlockElement();
-if (!$element->Update(ID: $productIds['orbit'], arFields: $fields)) {
-    throw new RuntimeException(message: $element->LAST_ERROR);
-}
-#endregion local/migrations/update_previews.php
+#region local/migrations/update_product.php
+$fields = ['PREVIEW_PICTURE' => $preparer->fromPath(absolutePath: $directory . '/01.png', name: 'cover.png')];
+#endregion local/migrations/update_product.php
 ```
-
-[Регистрация сервисов](#подключение) общая для миграций и фоновых задач. Здесь уже загружен модуль `iblock`, а ID товара получен по коду. В [примере для каталога](examples/README.md) одна конфигурация задаёт лимит и допустимые типы снимков.
 
 ## Кейсы
 
-### Обложка, крупный план и вид сбоку
+### Фотографии товара в поля и свойство
 
-Интернет-магазин товаров обновляет фотографии ваз. Картинку анонса и детальное фото принимает `CIBlockElement::Update()`, боковой ракурс хранится в одиночном свойстве `SIDE_VIEW` типа «Файл».
+Интернет-магазин товаров обновляет фотографии вазы «Орбита»: обложка и детальное фото идут в `PREVIEW_PICTURE` и `DETAIL_PICTURE`, вид сбоку — в одиночное свойство `SIDE_VIEW` типа «Файл».
+
+**Было.** Для каждого файла миграция сама проверяет источник и ответ `MakeFileArray()`:
 
 ```php
-#region local/migrations/import_products.php
-$directory = __DIR__ . '/photos/orbit';
+#region Штатный код
+$image = CFile::MakeFileArray(path: $directory . '/01.png');
+if (!is_array(value: $image) || empty($image['name']) || empty($image['tmp_name']) || (int) ($image['size'] ?? 0) <= 0) {
+    throw new RuntimeException(message: 'Не удалось прочитать обложку.');
+}
+$fields = ['PREVIEW_PICTURE' => $image];
+#endregion Штатный код
+```
+
+**Стало.** Миграция [update_product.php](examples/local/migrations/update_product.php) получает сервис из `ServiceLocator` и передаёт массивы прямо в `Update()` и `SetPropertyValuesEx()`:
+
+```php
+#region local/migrations/update_product.php
+$preparer = ServiceLocator::getInstance()->get(id: 'catalog.file_preparer');
 $fields = [
     'PREVIEW_PICTURE' => $preparer->fromPath(absolutePath: $directory . '/01.png', name: 'cover.png'),
     'DETAIL_PICTURE' => $preparer->fromPath(absolutePath: $directory . '/02.png'),
 ];
-$side = $preparer->fromPath(absolutePath: $directory . '/03.png');
-$properties = ['SIDE_VIEW' => ['VALUE' => $side + ['del' => ''], 'DESCRIPTION' => 'Вид сбоку']];
-#endregion local/migrations/import_products.php
+$properties = ['SIDE_VIEW' => ['VALUE' => $preparer->fromPath(absolutePath: $directory . '/03.png') + ['del' => '']]];
+#endregion local/migrations/update_product.php
 ```
 
-[Готовая миграция](examples/README.md#поля-и-свойство-товара) передаёт поля и свойство разными вызовами. `LocalFilePreparer::fromPath(string $absolutePath, ?string $name = null): array` возвращает только `name`, `tmp_name`, `size` и `type`. Путь остаётся путём исходного файла до завершения записи. Новое имя задаётся без каталогов и с тем же расширением без учёта регистра. Физическое имя при сохранении выбирает Битрикс.
+Файл сохраняет ядро при записи элемента, лишних записей в `b_file` не появляется. Так же обновляются картинки раздела ([update_section.php](examples/local/migrations/update_section.php)). В `VALUE` свойства передавайте пустой `del`: непустое значение ядро считает запросом на удаление.
 
-Штатно для каждого файла до вызова `Update()` нужно проверить источник и ответ `MakeFileArray()`. Например, при отсутствии файла ядро может найти другой относительно корня сайта. Базовые проверки показаны [ниже](#обложка-в-карточке-товара). Пакет сверяет путь и размер с исходником, отклоняет пустые файлы, симлинки и смену расширения. С `FilePolicy` он также проверяет размер и содержимое до обращения к ядру.
+### Галерея подборки по ID файлов
 
-### Обложка в карточке товара
+Витрина хранит свою галерею как ID файлов по коду товара и назначению снимка. У каждой вазы своя папка, у «Орбиты» и «Призмы» обложка называется `01.png`, а боковой ракурс «Орбиты» лежит в `03.png` и должен идти раньше `02.png`.
 
-У другой витрины собственная карта фотографий. Для неё сразу сохраните снимок и получите положительный ID. Хранилищем управляет Битрикс.
+**Было.** Для каждого снимка нужны проверка пути, `MakeFileArray()`, `SaveFile()` и проверка ID, иначе отказ хранилища станет нулём в карте галереи.
 
-```php
-#region local/migrations/import_products.php
-use Bitrix\Main\DI\ServiceLocator;
-
-$saver = ServiceLocator::getInstance()->get(id: 'catalog.file_import');
-$map['orbit']['cover'] = $saver->saveFromPath(
-    absolutePath: __DIR__ . '/photos/orbit/01.png',
-    subdir: 'iblock',
-    moduleId: 'iblock',
-);
-#endregion local/migrations/import_products.php
-```
-
-Сохранение карты между запросами берёт на себя приложение.
+**Стало.** Миграция [import_gallery.php](examples/local/migrations/import_gallery.php) задаёт порядок показа массивом и сохраняет снимки одним вызовом на файл:
 
 ```php
-#region local/templates/shop/include/cover.php
-$src = CFile::GetPath(img_id: $map['orbit']['cover']);
-if (is_string(value: $src) && $src !== '') {
-    echo '<img src="', htmlspecialchars(string: $src, flags: ENT_QUOTES | ENT_SUBSTITUTE, encoding: 'UTF-8'), '" alt="Ваза Орбита">';
-}
-#endregion local/templates/shop/include/cover.php
-```
-
-**Что заменил вызов `saveFromPath()`.** Для одного доверенного пути и фиксированного назначения базовая проверка на штатном API занимает 17 непустых строк. Даже здесь ещё нет журналирования и обработки исключений ядра.
-
-```php
-#region local/migrations/import_products.php
-$path = realpath(path: __DIR__ . '/photos/orbit/01.png');
-if ($path === false || !is_file(filename: $path) || !is_readable(filename: $path)) {
-    throw new RuntimeException(message: 'Нет доступа к фотографии.');
-}
-$file = CFile::MakeFileArray(path: $path, skipInternal: true);
-if (!is_array(value: $file) || ($file['tmp_name'] ?? null) !== $path
-    || !is_string(value: $file['name'] ?? null) || $file['name'] === ''
-    || !is_int(value: $file['size'] ?? null) || $file['size'] <= 0
-    || ($file['error'] ?? UPLOAD_ERR_OK) !== UPLOAD_ERR_OK) {
-    throw new RuntimeException(message: 'Не удалось подготовить фотографию.');
-}
-$file['MODULE_ID'] = 'iblock';
-$id = CFile::SaveFile(arFile: $file, strSavePath: 'iblock', forceRandom: true);
-if ((!is_int(value: $id) && !is_string(value: $id)) || (int) $id < 1 || (string) (int) $id !== (string) $id) {
-    throw new RuntimeException(message: 'Хранилище не вернуло ID фотографии.');
-}
-$map['orbit']['cover'] = (int) $id;
-#endregion local/migrations/import_products.php
-```
-
-У пустого файла может быть `tmp_name`. При отсутствии файла по указанному пути ядро может найти другой относительно корня сайта. А если привести отказ `SaveFile()` к `int`, получится `0`. [LocalFileSaver](src/LocalFileSaver.php) проверяет фактический путь, размер и ID до возврата в миграцию. Отказ импорта даёт `RuntimeException`, отсутствие класса `CFile` — `LogicException`.
-
-### Две обложки с именем 01.png и галерея по порядку
-
-У каждой вазы своя папка. У «Орбиты» первым после обложки нужен боковой ракурс `03.png`. Сортировка по имени сдвинет его в конец, а индекс по имени файла смешает обложки. В [манифесте](examples/manifest.php) задаём код товара, назначение и порядок снимков.
-
-```php
-#region local/migrations/photos/manifest.php
-return [
+#region local/migrations/import_gallery.php
+$manifest = [
     'orbit' => ['cover' => '01.png', 'side' => '03.png', 'base' => '02.png'],
     'prism' => ['cover' => '01.png', 'side' => '02.png'],
 ];
-#endregion local/migrations/photos/manifest.php
-```
 
-Для очередного товара достаточно новой записи. [Обработчик примера](examples/import.php) вызывает тот же `saveFromPath()` для каждого ракурса и отдаёт ID сразу, до чтения следующего файла.
-
-```php
-#region local/migrations/import_products.php
-$import = require __DIR__ . '/photos/import.php';
-$manifest = require __DIR__ . '/photos/manifest.php';
-$map = [];
 foreach ($manifest as $code => $photos) {
-    foreach ($import(saver: $saver, directory: __DIR__ . '/photos/' . $code, photos: $photos) as $slot => $id) {
-        $map[$code][$slot] = $id;
+    foreach ($photos as $slot => $name) {
+        $map[$code][$slot] = $saver->saveFromPath(
+            absolutePath: __DIR__ . '/photos/' . $code . '/' . $name,
+            subdir: 'iblock',
+            moduleId: 'iblock',
+        );
     }
 }
-#endregion local/migrations/import_products.php
+#endregion local/migrations/import_gallery.php
 ```
 
-**Имена в хранилище.** Пакет всегда передаёт `forceRandom: true`. В локальной ветке ядра выбор случайного имени не зависит от `save_original_file_name`. Сам Битрикс при сохранении исходных имён без `dirAdd` подбирает свободный подкаталог. Риск перезаписи возникает, если явно задать один и тот же `dirAdd` и совпадёт полный путь. Дедупликация по содержимому работает отдельно.
-
-**Если второй снимок не пришёл.** ID обложки уже доступен приложению, следующая строка карты не появится. В примере карта живёт в памяти. В рабочей миграции записывайте каждый ID в постоянный черновик внутри цикла и публикуйте его только после проверки комплекта. Пакет не откатывает сохранения, повторный запуск может создать новые записи.
-
-### Когда нужны поля инфоблока
-
-Для раздела «Стекло» нужны `PICTURE` и `DETAIL_PICTURE` из одного PNG. Для [обоих полей](examples/section.php) достаточно одного вызова `fromPath()` без промежуточного ID.
-
-```php
-#region local/migrations/import_filter.php
-$image = $preparer->fromPath(absolutePath: __DIR__ . '/photos/filter/glass.png');
-$fields = ['PICTURE' => $image, 'DETAIL_PICTURE' => $image];
-$section = new CIBlockSection();
-if (!$section->Update(ID: $sectionIds['glass'], arFields: $fields)) {
-    throw new RuntimeException(message: $section->LAST_ERROR);
-}
-#endregion local/migrations/import_filter.php
-```
-
-Здесь модуль `iblock` загружен, `$sectionIds` содержит ID разделов по кодам. Обычный `CIBlockSection::Update()` исключает скалярные значения картинок. `CIBlockElement::Update()` вне специального режима документооборота отклоняет положительный ID в полях картинок. Для свойства типа «Файл» также нужен файловый массив. [Если остался только ID](examples/README.md#если-остался-только-id), массив можно получить через `CFile`.
-
-Каждое поле сохраняется отдельно. При отказе `SaveForDB()` поле может исчезнуть из обновления, хотя `Update()` вернул `true`. Для критичной миграции перечитайте оба поля и сверьте их с ожидаемыми изображениями.
+`$map['orbit']` получает ID в порядке `cover`, `side`, `base`. Если очередного файла нет, `saveFromPath()` бросает `RuntimeException`, и импорт останавливается.
 
 ## Подключение
-
-Когда пакет доступен в Composer-репозитории приложения, установите его в каталоге проекта.
 
 ```sh
 composer require proand/bitrix-files
 ```
 
-Добавьте [регистрацию сервисов](examples/bitrix/.settings_extra.php) в `services.value` файла `bitrix/.settings_extra.php`. Это конфигурация приложения, её хранят в Git. Сохраните остальные записи, поскольку дополнительная конфигурация заменяет одноимённую секцию целиком.
-
-Фабрики из примера передают один `LocalFilePreparer` обоим сценариям. Чтобы проверять PNG и JPEG до 5 000 000 байт включительно, подключите `ext-fileinfo` и задайте политику в фабрике.
+Добавьте сервисы из [examples/bitrix/.settings_extra.php](examples/bitrix/.settings_extra.php) в `services.value` файла `bitrix/.settings_extra.php`. Этот файл — конфигурация приложения, он хранится в Git. Секция `services` заменяется целиком, поэтому сохраните в ней остальные сервисы.
 
 ```php
-#region Конфигурация сервисов
-use Proand\Bitrix\Files\FilePolicy;
-use Proand\Bitrix\Files\LocalFilePreparer;
-use Proand\Bitrix\Files\LocalFileSaver;
-
-$preparer = new LocalFilePreparer(
-    policy: new FilePolicy(maxBytes: 5_000_000, allowedMimeTypes: ['image/png', 'image/jpeg']),
-);
-$saver = new LocalFileSaver(preparer: $preparer);
-#endregion Конфигурация сервисов
+#region bitrix/.settings_extra.php
+return [
+    'services' => [
+        'value' => [
+            'catalog.file_preparer' => [
+                'constructor' => static fn (): LocalFilePreparer => new LocalFilePreparer(
+                    policy: new FilePolicy(maxBytes: 5_000_000, allowedMimeTypes: ['image/png', 'image/jpeg']),
+                ),
+            ],
+            'catalog.file_import' => [
+                'constructor' => static fn (): LocalFileSaver => new LocalFileSaver(
+                    preparer: ServiceLocator::getInstance()->get(id: 'catalog.file_preparer'),
+                ),
+            ],
+        ],
+    ],
+];
 ```
 
-Без политики `new LocalFilePreparer()` использует тип, полученный от ядра, без ограничения размера сверху. С политикой `type` определяется по содержимому через `finfo`. Политика сравнивает его с разрешённым списком и не устанавливает соответствие между расширением и MIME. Неверные параметры политики дают `InvalidArgumentException`, отсутствие расширения при её применении — `LogicException`.
+`FilePolicy` проверяет размер и MIME по содержимому и требует `ext-fileinfo`. Без политики `LocalFilePreparer` берёт тип, который определило ядро.
 
-Для Composer в `local/` подключите автозагрузчик до возврата конфигурации.
+Если Composer установлен в `local/`, подключите автозагрузчик в `bitrix/.settings.php` до `return`:
 
 ```php
 #region bitrix/.settings.php
@@ -185,32 +112,28 @@ require_once __DIR__ . '/../local/vendor/autoload.php';
 #endregion bitrix/.settings.php
 ```
 
-`local/php_interface/init.php` оставьте тонкой точкой подключения. Он выполняется только с прологом в веб-запросе и скрипте с `prolog_before.php`. Для отдельной команды импорта загрузите Composer и инициализируйте ядро сайта до использования сервиса.
-
-По умолчанию работает `NullLogger`. Для журнала приложения зарегистрируйте фабрику `constructor`, возвращающую `new LocalFileSaver(logger: $logger, preparer: $preparer)`. Событие `bitrix-files.import` содержит только этап `stage` и исход `outcome`, без путей, содержимого и персональных данных. Причина в `getPrevious()` может содержать путь.
+Для журнала передайте PSR-3 логгер: `new LocalFileSaver(logger: $logger, preparer: $preparer)`. Записи содержат только этап и исход, без путей и содержимого файлов.
 
 ## Совместимость
 
 | Компонент | Версии и условия |
 |---|---|
-| PHP | `^8.3`, матрица 8.3 и 8.4 |
-| Битрикс | Сигнатуры `MakeFileArray(path:, skipInternal:)` и `SaveFile(arFile:, strSavePath:, forceRandom:)`, сверены с main 26.150.0. Обновление полей и свойства сверено по коду iblock 25.300.0 |
-| PSR-3 | Пакет поддерживает `psr/log` 1.1, 2.x и 3.x. Для указанного ядра предпочтительна 3.x. Проверьте совместимость сигнатур логгера приложения с ядром и порядок автозагрузки |
-| Локальный источник | Абсолютный Unix-путь, например `/data/photos/01.png` |
+| PHP | `^8.3`, проверки на 8.3 и 8.4 |
+| Битрикс | Сверено с main 26.150.0 и iblock 25.300.0 |
+| PSR-3 | `psr/log` 1.1, 2.x и 3.x |
+| Источник | Абсолютный путь к локальному файлу, например `/data/photos/01.png` |
+
+`fromPath()` возвращает `name`, `tmp_name`, `size` и `type`. Новое имя задаётся без каталога и с тем же расширением. Множественные файловые свойства пакет не собирает.
 
 ## Безопасность
 
-Путь и манифест задаёт приложение. Используйте защищённый каталог, недоступный для посторонней записи. Абсолютный путь не ограничен одним корнем. Компоненты `..`, симлинки, URL и потоки отклоняются. Для `subdir` разрешены сегменты из латинских букв, цифр, `_` и `-`, разделённые `/`, всего до 251 байта. Для `moduleId` предел 50 байт.
-
-Загрузка из формы или API, права доступа, изменение размеров, перенос в облако и удаление старых файлов выходят за рамки сервиса. [Политика безопасности](SECURITY.md)
+Пути к файлам задаёт приложение, каталог с исходниками должен быть закрыт для посторонней записи. Пакет отклоняет `..`, символические ссылки, URL, потоки и пустые файлы. Загрузка файлов из форм, права доступа и удаление старых файлов остаются задачей проекта. [Политика безопасности](SECURITY.md)
 
 ## Попробовать без Битрикса
-
-В чистой копии пакета запустите команды из его корня.
 
 ```sh
 composer install --no-dev
 php examples/run.php
 ```
 
-[Пример](examples/README.md) проверит пять снимков, сбой на второй фотографии новой партии и подготовку полей раздела, товара и свойства. Вместо записи на сайт используется заглушка `CFile`.
+Скрипт выполняет миграции из примера на заглушках ядра и проверяет поля товара и раздела, свойство `SIDE_VIEW`, порядок галереи и остановку на отсутствующем файле. Подробнее — в [examples/README.md](examples/README.md).

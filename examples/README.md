@@ -1,88 +1,97 @@
-# Подборка товаров с собственной галереей
+# Примеры
 
-В интернет-магазине товаров обложка нужна в списке, а на странице подборки покупатель листает остальные ракурсы. Витрина читает ID по коду товара и назначению снимка. У «Орбиты» и «Призмы» по файлу `01.png`, у «Орбиты» боковой ракурс `03.png` должен идти до `02.png`.
+Интернет-магазин товаров. Миграции обновляют фотографии вазы «Орбита» и раздела «Стекло», а для своей галереи витрины сохраняют снимки «Орбиты» и «Призмы» и получают их ID.
 
-## Поля и свойство товара
+```sh
+composer install --no-dev
+php examples/run.php
+```
 
-При импорте прямо в инфоблок не нужно предварительно создавать записи в `b_file`. Скопируйте [product.php](product.php), [section.php](section.php) и каталоги из [photos](photos/) в `local/migrations/photos/`. Перенесите фабрики из [конфигурации](bitrix/.settings_extra.php) в `services.value` приложения. В примере нужна `ext-fileinfo`. Для режима без проверки MIME и верхнего лимита замените фабрику подготовки на `static fn (): LocalFilePreparer => new LocalFilePreparer()`.
+Битрикс для запуска не нужен. `support/bitrix.php` заменяет `ServiceLocator`, `CFile`, `CIBlockElement` и `CIBlockSection` и хранит результат в памяти. `run.php` регистрирует сервисы из [bitrix/.settings_extra.php](bitrix/.settings_extra.php), выполняет миграции и печатает проверки.
 
-В миграции загрузите ядро и модуль `iblock`. Получите ID инфоблока `catalog` из конфигурации по коду, а ID товара `orbit` из карты товаров. Проверьте, что у инфоблока есть одиночное свойство `SIDE_VIEW` с типом `F`.
+## Файлы
+
+| Файл | Роль в проекте |
+|---|---|
+| [bitrix/.settings_extra.php](bitrix/.settings_extra.php) | Сервисы `catalog.file_preparer` и `catalog.file_import` |
+| [update_product.php](local/migrations/update_product.php) | Обложка, детальное фото и вид сбоку товара |
+| [update_section.php](local/migrations/update_section.php) | Картинки раздела |
+| [import_gallery.php](local/migrations/import_gallery.php) | Галерея по ID файлов |
+| [photos/](local/migrations/photos/) | Исходные снимки |
+
+Скопируйте `local/migrations/` в проект. ID товаров, разделов и инфоблока миграции получают по символьным кодам.
+
+## Кейс 1. Поля и свойство товара
+
+### Как это пишут штатно
+
+```php
+#region Штатный код
+$image = CFile::MakeFileArray(path: $directory . '/01.png');
+if (!is_array(value: $image) || empty($image['name']) || empty($image['tmp_name']) || (int) ($image['size'] ?? 0) <= 0) {
+    throw new RuntimeException(message: 'Не удалось прочитать обложку.');
+}
+$fields = ['PREVIEW_PICTURE' => $image];
+#endregion Штатный код
+```
+
+### С пакетом
+
+[update_product.php](local/migrations/update_product.php):
 
 ```php
 #region local/migrations/update_product.php
-use Bitrix\Main\DI\ServiceLocator;
-
 $preparer = ServiceLocator::getInstance()->get(id: 'catalog.file_preparer');
-$prepareProduct = require __DIR__ . '/photos/product.php';
-$product = $prepareProduct(preparer: $preparer, directory: __DIR__ . '/photos/orbit');
+$fields = [
+    'PREVIEW_PICTURE' => $preparer->fromPath(absolutePath: $directory . '/01.png', name: 'cover.png'),
+    'DETAIL_PICTURE' => $preparer->fromPath(absolutePath: $directory . '/02.png'),
+];
+$properties = [
+    'SIDE_VIEW' => [
+        'VALUE' => $preparer->fromPath(absolutePath: $directory . '/03.png') + ['del' => ''],
+        'DESCRIPTION' => 'Вид сбоку',
+    ],
+];
+
 $element = new CIBlockElement();
-if (!$element->Update(ID: $productIds['orbit'], arFields: $product['fields'])) {
+if (!$element->Update(ID: $productIds['orbit'], arFields: $fields)) {
     throw new RuntimeException(message: $element->LAST_ERROR);
 }
 CIBlockElement::SetPropertyValuesEx(
     ELEMENT_ID: $productIds['orbit'],
     IBLOCK_ID: $iblockIds['catalog'],
-    PROPERTY_VALUES: $product['properties'],
+    PROPERTY_VALUES: $properties,
 );
 #endregion local/migrations/update_product.php
 ```
 
-В `VALUE` передаём файловый массив с пустым `del`. В этой ветке ядро проверяет ключ напрямую и считает непустое значение запросом удаления. Не используйте `'N'`. Для множественных свойств требуется отдельное решение о составе и замене значений. Два вызова независимы, при замене ядро может удалить прежний файл. Перед публикацией перечитайте оба поля и свойство. Успех `Update()` сам по себе не подтверждает сохранение каждого изображения.
+В `VALUE` свойства нужен пустой `del`: непустое значение ядро считает удалением. Поля и свойство записываются разными вызовами, поэтому после миграции стоит перечитать элемент и убедиться, что все три снимка на месте.
 
-## Импорт в проекте
+[update_section.php](local/migrations/update_section.php) готовит одну картинку и передаёт её в `PICTURE` и `DETAIL_PICTURE` раздела.
 
-В [варианте на CFile](../README.md#обложка-в-карточке-товара) миграция проверяет источник и два ответа ядра. Если записать `(int) $id` без проверки, отказ хранилища станет нулём в карте, и карточка останется без обложки.
+## Кейс 2. Галерея по ID файлов
 
-1. [Подключите сервис](../README.md#подключение) в `services.value`. Скопируйте [import.php](import.php), [manifest.php](manifest.php) и каталоги товаров из [photos](photos/) в `local/migrations/photos/`. Проверьте путь `local/migrations/photos/orbit/01.png`. Заглушка и `run.php` на сайте не нужны.
-2. Укажите снимки в манифесте в порядке показа. В [import.php](import.php) весь код записи одного снимка — `yield $slot => $saver->saveFromPath(absolutePath: $directory . '/' . $name, subdir: 'iblock', moduleId: 'iblock')`. Генератор принадлежит примеру.
-3. В миграции с загруженным ядром пройдите по манифесту. Внутренний цикл получает результат сразу после успешного сохранения.
+[import_gallery.php](local/migrations/import_gallery.php):
 
 ```php
-#region local/migrations/import_products.php
-use Bitrix\Main\DI\ServiceLocator;
+#region local/migrations/import_gallery.php
+$manifest = [
+    'orbit' => ['cover' => '01.png', 'side' => '03.png', 'base' => '02.png'],
+    'prism' => ['cover' => '01.png', 'side' => '02.png'],
+];
 
 $saver = ServiceLocator::getInstance()->get(id: 'catalog.file_import');
-$import = require __DIR__ . '/photos/import.php';
-$manifest = require __DIR__ . '/photos/manifest.php';
 $map = [];
 foreach ($manifest as $code => $photos) {
-    foreach ($import(saver: $saver, directory: __DIR__ . '/photos/' . $code, photos: $photos) as $slot => $id) {
-        $map[$code][$slot] = $id;
+    foreach ($photos as $slot => $name) {
+        $map[$code][$slot] = $saver->saveFromPath(
+            absolutePath: __DIR__ . '/photos/' . $code . '/' . $name,
+            subdir: 'iblock',
+            moduleId: 'iblock',
+        );
     }
 }
-#endregion local/migrations/import_products.php
+#endregion local/migrations/import_gallery.php
 ```
 
-В демонстрации `$map['orbit']` содержит `['cover' => 1, 'side' => 2, 'base' => 3]`, у `prism` обложка получает ID 4. На сайте ID назначает ядро. [Вывод обложки по ID](../README.md#обложка-в-карточке-товара)
-
-Если очередной файл отсутствует, исключение прервёт цикл. В памяти останутся выданные ID. Чтобы пережить остановку процесса, сохраняйте их в таблице черновиков после каждого шага. Решение о повторной попытке и очистке принимает приложение.
-
-## Если остался только ID
-
-Для обновления анонса элемента подготовьте массив по ID с обычным `skipInternal: false`. Предполагаются загруженный `iblock` и карта элементов `$productIds` по коду товара.
-
-```php
-#region local/migrations/update_previews.php
-$image = CFile::MakeFileArray(path: $map['orbit']['cover']);
-if (!is_array(value: $image) || empty($image['name']) || empty($image['tmp_name']) || (int) ($image['size'] ?? 0) <= 0) {
-    throw new RuntimeException(message: 'Не удалось прочитать обложку.');
-}
-
-$element = new CIBlockElement();
-if (!$element->Update(ID: $productIds['orbit'], arFields: ['PREVIEW_PICTURE' => $image])) {
-    throw new RuntimeException(message: $element->LAST_ERROR);
-}
-#endregion local/migrations/update_previews.php
-```
-
-Исходный ID останется в карте. При успешной записи поля появится отдельная запись файла. Если источник на диске и нужен только раздел, [section.php](section.php) сразу готовит два массива из `photos/filter/glass.png`. Для [обновления раздела](../README.md#когда-нужны-поля-инфоблока) скопируйте этот файл и папку `filter` к манифесту. После обновления перечитайте поля и проверьте результат.
-
-## Запуск без Битрикса
-
-Из корня пакета после установки зависимостей выполните одну команду.
-
-```sh
-php examples/run.php
-```
-
-[Прогон](run.php) сверяет каждый ID с исходным PNG, проверяет порядок, затем останавливает неполную партию после обложки и проверяет массивы для раздела, товара и свойства без новых ID. [Заглушка](support/cfile.php) проверяет параметры вызовов и хранит соответствие ID и путей в памяти. При наличии `ext-fileinfo` проверяется и содержимое исходных PNG. Заглушка не воспроизводит физическую запись, дедупликацию и `Update()`. При расхождении скрипт завершится с ошибкой.
+В прогоне `$map['orbit']` получает `cover` = 1, `side` = 2, `base` = 3, у `prism` обложка получает ID 4. На сайте ID назначает ядро. Где хранить карту, решает проект. Если снимок отсутствует, исключение останавливает импорт, а уже сохранённые ID остаются в `$map`.

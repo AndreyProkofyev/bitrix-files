@@ -9,7 +9,7 @@ parameters:
         - tests/Fixtures/bitrix.stub
     excludePaths:
         analyseAndScan:
-            - examples/support/cfile.php
+            - examples/support/bitrix.php
     ignoreErrors:
         # Both supported PHPUnit edges check these names at runtime in CI.
         -
