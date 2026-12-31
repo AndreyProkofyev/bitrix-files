@@ -20,7 +20,7 @@ final class CFile
             throw new LogicException(message: 'Для локального пути ожидался skipInternal.');
         }
 
-        return ['name' => basename(path: $path), 'size' => filesize(filename: $path), 'tmp_name' => $path];
+        return ['name' => basename(path: $path), 'size' => filesize(filename: $path), 'tmp_name' => $path, 'type' => 'image/png'];
     }
 
     public static function SaveFile(array $arFile, string $strSavePath, bool $forceRandom): int|false

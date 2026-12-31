@@ -16,9 +16,12 @@ final readonly class LocalFileSaver
 {
     private LoggerInterface $logger;
 
-    public function __construct(?LoggerInterface $logger = null)
+    private LocalFilePreparer $preparer;
+
+    public function __construct(?LoggerInterface $logger = null, ?LocalFilePreparer $preparer = null)
     {
         $this->logger = $logger ?? new NullLogger();
+        $this->preparer = $preparer ?? new LocalFilePreparer();
     }
 
     /** @return positive-int */
@@ -26,34 +29,26 @@ final readonly class LocalFileSaver
     {
         $this->log(level: LogLevel::DEBUG, stage: 'validate', outcome: 'started');
 
-        if (!preg_match(pattern: '~^[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*$~D', subject: $subdir)
+        if (strlen(string: $subdir) > 251 || strlen(string: $moduleId) > 50
+            || !preg_match(pattern: '~^[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*$~D', subject: $subdir)
             || !preg_match(pattern: '/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/D', subject: $moduleId)
         ) {
             $this->log(level: LogLevel::WARNING, stage: 'validate', outcome: 'invalid_destination');
             throw new RuntimeException(message: 'Expected a relative upload directory and a valid module ID.');
         }
 
-        $path = $this->resolveSource(absolutePath: $absolutePath);
-
-        if (!class_exists(class: CFile::class)) {
-            $this->log(level: LogLevel::ERROR, stage: 'prepare', outcome: 'missing_runtime');
-            throw new LogicException(message: 'Initialize the Bitrix runtime before importing a file.');
-        }
-
         try {
-            $file = CFile::MakeFileArray(path: $path, skipInternal: true);
-        } catch (Throwable $exception) {
-            $this->log(level: LogLevel::ERROR, stage: 'prepare', outcome: 'exception');
-            throw new RuntimeException(message: 'Bitrix could not prepare the local file.', previous: $exception);
-        }
-
-        if (!is_array(value: $file) || ($file['tmp_name'] ?? null) !== $path
-            || !is_string(value: $file['name'] ?? null) || $file['name'] === ''
-            || !is_int(value: $file['size'] ?? null) || $file['size'] <= 0
-            || ($file['error'] ?? UPLOAD_ERR_OK) !== UPLOAD_ERR_OK
-        ) {
-            $this->log(level: LogLevel::ERROR, stage: 'prepare', outcome: 'rejected');
-            throw new RuntimeException(message: 'Bitrix did not prepare a non-empty local file.');
+            $file = $this->preparer->fromPath(absolutePath: $absolutePath);
+        } catch (InvalidSource $exception) {
+            $this->log(level: LogLevel::WARNING, stage: 'validate', outcome: 'invalid_path');
+            throw $exception;
+        } catch (LogicException $exception) {
+            $this->log(level: LogLevel::ERROR, stage: 'prepare', outcome: 'missing_runtime');
+            throw $exception;
+        } catch (RuntimeException $exception) {
+            $outcome = $exception->getPrevious() instanceof Throwable ? 'exception' : 'rejected';
+            $this->log(level: LogLevel::ERROR, stage: 'prepare', outcome: $outcome);
+            throw $exception;
         }
 
         $file['MODULE_ID'] = $moduleId;
@@ -78,28 +73,6 @@ final readonly class LocalFileSaver
         $this->log(level: LogLevel::INFO, stage: 'save', outcome: 'saved');
 
         return $fileId;
-    }
-
-    private function resolveSource(string $absolutePath): string
-    {
-        if (!str_starts_with(haystack: $absolutePath, needle: '/')
-            || str_contains(haystack: $absolutePath, needle: "\0")
-            || str_contains(haystack: $absolutePath, needle: '\\')
-        ) {
-            $this->log(level: LogLevel::WARNING, stage: 'validate', outcome: 'invalid_path');
-            throw new RuntimeException(message: 'Expected an absolute local file path.');
-        }
-
-        clearstatcache(clear_realpath_cache: true);
-        $path = realpath(path: $absolutePath);
-        if ($path === false || str_contains(haystack: $path, needle: '\\')
-            || !is_file(filename: $path) || !is_readable(filename: $path)
-        ) {
-            $this->log(level: LogLevel::WARNING, stage: 'validate', outcome: 'unreadable_source');
-            throw new RuntimeException(message: 'Expected a readable local file.');
-        }
-
-        return $path;
     }
 
     private function log(string $level, string $stage, string $outcome): void

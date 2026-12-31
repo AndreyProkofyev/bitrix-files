@@ -1,6 +1,6 @@
 {
     "name": "proand/bitrix-files",
-    "description": "Import trusted local files into 1C-Bitrix through CFile",
+    "description": "Prepare trusted local files for Bitrix iblocks or save them through CFile",
     "type": "library",
     "keywords": [
         "bitrix",
@@ -17,6 +17,9 @@
     "require": {
         "php": "^8.3",
         "psr/log": "^1.1 || ^2.0 || ^3.0"
+    },
+    "suggest": {
+        "ext-fileinfo": "Required for optional MIME validation with FilePolicy"
     },
     "require-dev": {
         "phpstan/phpstan": "^2.4.1",

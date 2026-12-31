@@ -2,13 +2,11 @@
 
 declare(strict_types=1);
 
+use Proand\Bitrix\Files\LocalFilePreparer;
+
 #region local/migrations/photos/section.php
-# Штатный API для двух полей раздела. Источник уже подготовлен миграцией.
-return static function (string $path): array {
-    $image = CFile::MakeFileArray(path: $path, skipInternal: true);
-    if (!is_array(value: $image) || empty($image['name']) || empty($image['tmp_name']) || (int) ($image['size'] ?? 0) <= 0) {
-        throw new RuntimeException(message: 'Не удалось подготовить изображение раздела.');
-    }
+return static function (LocalFilePreparer $preparer, string $path): array {
+    $image = $preparer->fromPath(absolutePath: $path, name: 'glass.png');
 
     return ['PICTURE' => $image, 'DETAIL_PICTURE' => $image];
 };

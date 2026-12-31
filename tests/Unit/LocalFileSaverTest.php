@@ -26,7 +26,9 @@ final class LocalFileSaverTest extends TestCase
             throw new RuntimeException(message: 'Could not create fixture.');
         }
 
-        $this->path = $path;
+        $this->path = $path . '.txt';
+        rename(from: $path, to: $this->path);
+        $path = $this->path;
         file_put_contents(filename: $path, data: 'test attachment');
         FileApi::$prepared = ['name' => 'attachment.txt', 'tmp_name' => $path, 'size' => 15, 'type' => 'text/plain'];
         FileApi::$saved = 42;
@@ -117,6 +119,8 @@ final class LocalFileSaverTest extends TestCase
     /** @return iterable<string, array{string, string}> */
     public static function invalidDestinations(): iterable
     {
+        yield 'long directory' => [str_repeat(string: 'a', times: 252), 'iblock'];
+        yield 'long module' => ['iblock', str_repeat(string: 'a', times: 51)];
         yield 'traversal' => ['iblock/../private', 'iblock'];
         yield 'absolute' => ['/iblock', 'iblock'];
         yield 'encoded separators' => ['iblock%2Fprivate', 'iblock'];
